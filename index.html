@@ -51,7 +51,7 @@ const status = document.getElementById("status");
 async function connect() {
   try {
     device = await navigator.bluetooth.requestDevice({
-      filters: [{namePrefix: "LED_BLE_"}],
+      acceptAllDevices: true,
       optionalServices: [0x00fa]
     });
 
