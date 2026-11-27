@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Race Display</title>
+<title>Race Display V3</title>
 <style>
 body {
   background: #10131c;
@@ -25,68 +25,146 @@ button {
   width: 90%;
 }
 input { width: 85%; }
-#status { color: #8fcaff; }
+#status {
+  color: #8fcaff;
+  overflow-wrap: anywhere;
+}
 </style>
 </head>
 <body>
 
 <h1>RACE DISPLAY</h1>
-<p>64 × 16 LED Panel</p>
+<p>64 × 16 LED Panel | V3</p>
 <p id="status">Nicht verbunden</p>
 
-<button onclick="connect()">Bluetooth verbinden</button>
+<button onclick="connectPanel()">
+Bluetooth verbinden
+</button>
 
 <h3>Helligkeit</h3>
 <input id="brightness" type="range"
  min="10" max="100" value="50">
-<button onclick="brightness()">Helligkeit einstellen</button>
+
+<button onclick="setBrightness()">
+Helligkeit einstellen
+</button>
 
 <h3>Testanzeige</h3>
-<button onclick="testText()">P1 VER anzeigen</button>
+<button onclick="testText()">
+P1 VER anzeigen
+</button>
 
 <script>
-let device, characteristic, busy = false;
-const status = document.getElementById("status");
+let device, characteristic;
+let busy = false;
 
-async function connect() {
+const SERVICE =
+  "000000fa-0000-1000-8000-00805f9b34fb";
+
+const WRITE =
+  "0000fa02-0000-1000-8000-00805f9b34fb";
+
+const statusEl =
+  document.getElementById("status");
+
+async function connectPanel() {
+  if (busy) return;
+  busy = true;
+  let step = "Bluetooth-Suche";
+
   try {
+    if (!navigator.bluetooth) {
+      throw new Error("Web Bluetooth nicht verfügbar");
+    }
+
+    statusEl.textContent = "Suche läuft ...";
+
     device = await navigator.bluetooth.requestDevice({
       acceptAllDevices: true,
-      optionalServices: [0x00fa]
+      optionalServices: [SERVICE]
     });
+
+    step = "Geräteprüfung";
+
+    if (device.name !== "LED_BLE_4D00222D") {
+      throw new Error("Falsches Panel ausgewählt");
+    }
+
+    step = "GATT-Verbindung";
+    statusEl.textContent = "Verbinde mit " + device.name;
 
     const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(0x00fa);
-    characteristic = await service.getCharacteristic(0xfa02);
 
-    status.textContent = "Verbunden: " + device.name;
+    step = "Service 00FA";
+    const service =
+      await server.getPrimaryService(SERVICE);
 
-    device.addEventListener("gattserverdisconnected", () => {
-      characteristic = null;
-      status.textContent = "Verbindung getrennt";
-    });
-  } catch(e) {
-    status.textContent = "Fehler: " + (e.message || JSON.stringify(e));
+    step = "Characteristic FA02";
+    characteristic =
+      await service.getCharacteristic(WRITE);
+
+    statusEl.textContent =
+      "Verbunden: " + device.name;
+
+    device.addEventListener(
+      "gattserverdisconnected", () => {
+        characteristic = null;
+        statusEl.textContent = "Verbindung getrennt";
+      }
+    );
+
+  } catch (e) {
+    statusEl.textContent =
+      "Fehler bei " + step + ": " +
+      (e?.name || "") + " " +
+      (e?.message || String(e));
+  } finally {
+    busy = false;
   }
 }
 
 async function send(bytes) {
-  if (!characteristic || !device.gatt.connected)
+  if (!characteristic || !device.gatt.connected) {
     throw new Error("Bitte zuerst verbinden");
+  }
 
-  await characteristic.writeValue(new Uint8Array(bytes));
-  await new Promise(r => setTimeout(r, 40));
+  const data = new Uint8Array(bytes);
+
+  if (
+    characteristic.properties.write &&
+    characteristic.writeValueWithResponse
+  ) {
+    await characteristic.writeValueWithResponse(data);
+  } else if (
+    characteristic.properties.writeWithoutResponse &&
+    characteristic.writeValueWithoutResponse
+  ) {
+    await characteristic.writeValueWithoutResponse(data);
+  } else {
+    await characteristic.writeValue(data);
+  }
+
+  await new Promise(r => setTimeout(r, 60));
 }
 
-async function brightness() {
+async function setBrightness() {
   if (busy) return;
   busy = true;
+
   try {
-    const value = Number(document.getElementById("brightness").value);
+    const value = Number(
+      document.getElementById("brightness").value
+    );
+
     await send([5,0,4,128,value]);
-    status.textContent = "Helligkeit: " + value + "%";
-  } catch(e) {
-    status.textContent = "Fehler: " + e.message;
+
+    statusEl.textContent =
+      "Helligkeitsbefehl: " + value + "%";
+
+  } catch (e) {
+    statusEl.textContent =
+      "Helligkeitsfehler: " +
+      (e?.message || String(e));
   } finally {
     busy = false;
   }
@@ -104,12 +182,16 @@ const font = {
 async function testText() {
   if (busy) return;
   busy = true;
+
   try {
     let x = 8;
-    status.textContent = "Text wird übertragen ...";
+
+    statusEl.textContent =
+      "Text wird übertragen ...";
 
     for (const letter of "P1 VER") {
       const rows = font[letter];
+
       for (let y = 0; y < 5; y++) {
         for (let i = 0; i < 3; i++) {
           if (rows[y][i] === "1") {
@@ -119,16 +201,21 @@ async function testText() {
           }
         }
       }
+
       x += 4;
     }
-    status.textContent = "Testschriftzug übertragen";
-  } catch(e) {
-    status.textContent = "Fehler: " + e.message;
+
+    statusEl.textContent =
+      "Testschriftzug übertragen";
+
+  } catch (e) {
+    statusEl.textContent =
+      "Textfehler: " +
+      (e?.message || String(e));
   } finally {
     busy = false;
   }
 }
 </script>
-
 </body>
 </html>
