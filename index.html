@@ -1,0 +1,134 @@
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Race Display</title>
+<style>
+body {
+  background: #10131c;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+  padding: 20px;
+}
+h1 { color: #ff3344; }
+button {
+  background: #253c80;
+  color: white;
+  border: 0;
+  border-radius: 10px;
+  padding: 16px;
+  margin: 6px;
+  font-size: 17px;
+  width: 90%;
+}
+input { width: 85%; }
+#status { color: #8fcaff; }
+</style>
+</head>
+<body>
+
+<h1>RACE DISPLAY</h1>
+<p>64 × 16 LED Panel</p>
+<p id="status">Nicht verbunden</p>
+
+<button onclick="connect()">Bluetooth verbinden</button>
+
+<h3>Helligkeit</h3>
+<input id="brightness" type="range"
+ min="10" max="100" value="50">
+<button onclick="brightness()">Helligkeit einstellen</button>
+
+<h3>Testanzeige</h3>
+<button onclick="testText()">P1 VER anzeigen</button>
+
+<script>
+let device, characteristic, busy = false;
+const status = document.getElementById("status");
+
+async function connect() {
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{namePrefix: "LED_BLE_"}],
+      optionalServices: [0x00fa]
+    });
+
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0x00fa);
+    characteristic = await service.getCharacteristic(0xfa02);
+
+    status.textContent = "Verbunden: " + device.name;
+
+    device.addEventListener("gattserverdisconnected", () => {
+      characteristic = null;
+      status.textContent = "Verbindung getrennt";
+    });
+  } catch(e) {
+    status.textContent = "Fehler: " + (e.message || JSON.stringify(e));
+  }
+}
+
+async function send(bytes) {
+  if (!characteristic || !device.gatt.connected)
+    throw new Error("Bitte zuerst verbinden");
+
+  await characteristic.writeValue(new Uint8Array(bytes));
+  await new Promise(r => setTimeout(r, 40));
+}
+
+async function brightness() {
+  if (busy) return;
+  busy = true;
+  try {
+    const value = Number(document.getElementById("brightness").value);
+    await send([5,0,4,128,value]);
+    status.textContent = "Helligkeit: " + value + "%";
+  } catch(e) {
+    status.textContent = "Fehler: " + e.message;
+  } finally {
+    busy = false;
+  }
+}
+
+const font = {
+  P:["111","101","111","100","100"],
+  "1":["010","110","010","010","111"],
+  V:["101","101","101","101","010"],
+  E:["111","100","110","100","111"],
+  R:["110","101","110","101","101"],
+  " ":["000","000","000","000","000"]
+};
+
+async function testText() {
+  if (busy) return;
+  busy = true;
+  try {
+    let x = 8;
+    status.textContent = "Text wird übertragen ...";
+
+    for (const letter of "P1 VER") {
+      const rows = font[letter];
+      for (let y = 0; y < 5; y++) {
+        for (let i = 0; i < 3; i++) {
+          if (rows[y][i] === "1") {
+            await send([
+              10,0,5,1,0,0,255,255,x+i,y+8
+            ]);
+          }
+        }
+      }
+      x += 4;
+    }
+    status.textContent = "Testschriftzug übertragen";
+  } catch(e) {
+    status.textContent = "Fehler: " + e.message;
+  } finally {
+    busy = false;
+  }
+}
+</script>
+
+</body>
+</html>
