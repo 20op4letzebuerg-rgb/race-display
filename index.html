@@ -1,11 +1,12 @@
 
 
+
 <!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Race Display V4</title>
+<title>Race Display V4.1</title>
 <style>
 body {
   background: #10131c;
@@ -26,7 +27,7 @@ button {
   width: 90%;
 }
 input { width: 85%; }
-#status, #f1status {
+#status, #f1status, #diagnostics {
   color: #8fcaff;
   overflow-wrap: anywhere;
 }
@@ -50,9 +51,10 @@ input { width: 85%; }
 <body>
 
 <h1>RACE DISPLAY</h1>
-<p>64 × 16 LED Panel | V4</p>
+<p>64 × 16 LED Panel | V4.1</p>
 
 <p id="status">Nicht verbunden</p>
+<p id="diagnostics">Bluetooth-Befehle: 0</p>
 
 <button onclick="connectPanel()">
 Bluetooth verbinden
@@ -102,8 +104,16 @@ let busy = false;
 let fetching = false;
 let running = false;
 let timer = null;
+let keepAliveTimer = null;
 let generation = 0;
 let previousPixels = null;
+let previousText = null;
+let sentCommands = 0;
+let lastActivity = 0;
+let brightnessValue = 50;
+
+const SEND_DELAY = 120;
+const KEEP_ALIVE_INTERVAL = 15000;
 
 const API =
   "https://f1-live-data.20op4letzebuerg.workers.dev/";
@@ -120,12 +130,32 @@ const statusEl =
 const f1status =
   document.getElementById("f1status");
 
+const diagnostics =
+  document.getElementById("diagnostics");
+
+function connected() {
+  return !!(
+    characteristic &&
+    device?.gatt?.connected
+  );
+}
+
+function updateDiagnostics() {
+  diagnostics.textContent =
+    "Bluetooth-Befehle: " + sentCommands;
+}
+
 async function connectPanel() {
+
   if (busy) return;
+  if (connected()) return;
+
   busy = true;
+
   let step = "Bluetooth-Suche";
 
   try {
+
     if (!navigator.bluetooth) {
       throw new Error(
         "Web Bluetooth nicht verfügbar"
@@ -142,7 +172,9 @@ async function connectPanel() {
     step = "Geräteprüfung";
 
     if (device.name !== "LED_BLE_4D00222D") {
-      throw new Error("Falsches Panel ausgewählt");
+      throw new Error(
+        "Falsches Panel ausgewählt"
+      );
     }
 
     step = "GATT-Verbindung";
@@ -150,7 +182,8 @@ async function connectPanel() {
     statusEl.textContent =
       "Verbinde mit " + device.name;
 
-    const server = await device.gatt.connect();
+    const server =
+      await device.gatt.connect();
 
     step = "Service 00FA";
 
@@ -163,34 +196,60 @@ async function connectPanel() {
       await service.getCharacteristic(WRITE);
 
     previousPixels = null;
+    previousText = null;
+    sentCommands = 0;
+    lastActivity = Date.now();
+
+    updateDiagnostics();
 
     statusEl.textContent =
       "Verbunden: " + device.name;
 
-    device.addEventListener(
-      "gattserverdisconnected", () => {
-        characteristic = null;
-        previousPixels = null;
-        stopLive();
-        statusEl.textContent =
-          "Verbindung getrennt";
-      }
+    device.removeEventListener(
+      "gattserverdisconnected",
+      handleDisconnect
     );
 
+    device.addEventListener(
+      "gattserverdisconnected",
+      handleDisconnect
+    );
+
+    startKeepAlive();
+
   } catch (e) {
+
     statusEl.textContent =
       "Fehler bei " + step + ": " +
-      (e?.name || "") + " " +
       (e?.message || String(e));
+
   } finally {
     busy = false;
   }
 }
 
+function handleDisconnect(event) {
+
+  if (event.target !== device) return;
+
+  characteristic = null;
+  previousPixels = null;
+  previousText = null;
+
+  stopKeepAlive();
+  stopLive();
+
+  statusEl.textContent =
+    "Bluetooth-Verbindung getrennt";
+
+}
+
 async function send(bytes) {
 
-  if (!characteristic || !device?.gatt?.connected) {
-    throw new Error("Bitte zuerst verbinden");
+  if (!connected()) {
+    throw new Error(
+      "Bitte zuerst verbinden"
+    );
   }
 
   const data = new Uint8Array(bytes);
@@ -199,24 +258,82 @@ async function send(bytes) {
     characteristic.properties.write &&
     characteristic.writeValueWithResponse
   ) {
+
     await characteristic.writeValueWithResponse(data);
 
   } else if (
     characteristic.properties.writeWithoutResponse &&
     characteristic.writeValueWithoutResponse
   ) {
+
     await characteristic.writeValueWithoutResponse(data);
 
   } else {
+
     await characteristic.writeValue(data);
+
   }
 
-  await new Promise(r => setTimeout(r, 60));
+  sentCommands++;
+  lastActivity = Date.now();
+
+  updateDiagnostics();
+
+  await new Promise(
+    r => setTimeout(r, SEND_DELAY)
+  );
+}
+
+function startKeepAlive() {
+
+  stopKeepAlive();
+
+  keepAliveTimer = setInterval(async () => {
+
+    if (!connected() || busy) return;
+
+    if (
+      Date.now() - lastActivity <
+      KEEP_ALIVE_INTERVAL
+    ) return;
+
+    busy = true;
+
+    try {
+
+      await send([
+        5,0,4,128,brightnessValue
+      ]);
+
+      diagnostics.textContent =
+        "Bluetooth-Befehle: " +
+        sentCommands +
+        " | Keep-alive OK";
+
+    } catch (e) {
+
+      statusEl.textContent =
+        "Keep-alive Fehler: " +
+        (e?.message || String(e));
+
+    } finally {
+      busy = false;
+    }
+
+  }, 1000);
+}
+
+function stopKeepAlive() {
+
+  clearInterval(keepAliveTimer);
+  keepAliveTimer = null;
+
 }
 
 async function setBrightness() {
 
   if (busy) return;
+
   busy = true;
 
   try {
@@ -227,8 +344,11 @@ async function setBrightness() {
 
     await send([5,0,4,128,value]);
 
+    brightnessValue = value;
+
     statusEl.textContent =
-      "Helligkeitsbefehl: " + value + "%";
+      "Helligkeit: " +
+      brightnessValue + "%";
 
   } catch (e) {
 
@@ -267,19 +387,25 @@ const font = {
 function makePixels(text) {
 
   const pixels = new Set();
+
   let x = 8;
 
   for (const letter of text) {
 
-    const rows = font[letter] || font[" "];
+    const rows =
+      font[letter] || font[" "];
 
     for (let y = 0; y < 5; y++) {
+
       for (let i = 0; i < 3; i++) {
 
         if (rows[y][i] === "1") {
-          pixels.add((x+i) + "," + (y+8));
-        }
 
+          pixels.add(
+            (x+i) + "," + (y+8)
+          );
+
+        }
       }
     }
 
@@ -291,7 +417,19 @@ function makePixels(text) {
 
 async function drawText(text) {
 
-  if (busy) return false;
+  if (busy || !connected()) return false;
+
+  if (
+    previousPixels !== null &&
+    previousText === text
+  ) {
+
+    statusEl.textContent =
+      "LED-Anzeige unverändert: " + text;
+
+    return true;
+  }
+
   busy = true;
 
   try {
@@ -304,14 +442,16 @@ async function drawText(text) {
     if (previousPixels === null) {
 
       for (let y = 8; y < 13; y++) {
+
         for (let x = 8; x < 36; x++) {
 
           if (!nextPixels.has(x + "," + y)) {
+
             await send([
               10,0,5,1,0,0,0,0,x,y
             ]);
-          }
 
+          }
         }
       }
 
@@ -334,8 +474,10 @@ async function drawText(text) {
 
     for (const pixel of nextPixels) {
 
-      if (!previousPixels ||
-          !previousPixels.has(pixel)) {
+      if (
+        !previousPixels ||
+        !previousPixels.has(pixel)
+      ) {
 
         const [x,y] =
           pixel.split(",").map(Number);
@@ -348,6 +490,7 @@ async function drawText(text) {
     }
 
     previousPixels = nextPixels;
+    previousText = text;
 
     statusEl.textContent =
       "LED-Anzeige: " + text;
@@ -357,6 +500,7 @@ async function drawText(text) {
   } catch (e) {
 
     previousPixels = null;
+    previousText = null;
 
     statusEl.textContent =
       "Textfehler: " +
@@ -370,19 +514,24 @@ async function drawText(text) {
 }
 
 async function testText() {
+
   await drawText("P1 VER");
+
 }
 
 async function updateF1() {
 
   if (fetching) return;
+
   fetching = true;
 
   const requestGeneration = generation;
+
   const controller = new AbortController();
 
   const timeout = setTimeout(
-    () => controller.abort(), 45000
+    () => controller.abort(),
+    45000
   );
 
   try {
@@ -391,35 +540,51 @@ async function updateF1() {
       "Formel-1-Daten werden geladen ...";
 
     const response = await fetch(API, {
+
       cache: "no-store",
       signal: controller.signal
+
     });
 
     if (!response.ok) {
-      throw new Error("HTTP " + response.status);
+
+      throw new Error(
+        "HTTP " + response.status
+      );
+
     }
 
     const data = await response.json();
 
     if (data.status !== "OK") {
+
       throw new Error(
-        data.error || "Datenserver meldet Fehler"
+        data.error ||
+        "Datenserver meldet Fehler"
       );
+
     }
 
-    if (requestGeneration !== generation) return;
+    if (
+      requestGeneration !== generation
+    ) return;
 
     const ver = data.verstappen;
 
     if (!ver) {
-      throw new Error("Keine Verstappen-Daten");
+
+      throw new Error(
+        "Keine Verstappen-Daten"
+      );
+
     }
 
     const position = Number(ver.position);
 
     const validPosition =
       Number.isInteger(position) &&
-      position >= 1 && position <= 99;
+      position >= 1 &&
+      position <= 99;
 
     const text = validPosition
       ? "P" + position + " VER"
@@ -439,20 +604,40 @@ async function updateF1() {
     lines.push(data.event || "Formula 1");
     lines.push(data.session || "");
     lines.push("Session: " + sessionStatus);
+
     lines.push("");
     lines.push("MAX VERSTAPPEN");
-    lines.push("Letzte Runde: " +
-      (ver.lastLap ?? "--"));
-    lines.push("Beste Runde: " +
-      (ver.bestLap ?? "--"));
-    lines.push("Reifen: " +
-      (ver.compound ?? "--"));
-    lines.push("Reifenalter: " +
-      (ver.tyreAge ?? "--") + " Runden");
-    lines.push("Abstand: " +
-      (ver.gap ?? "--"));
-    lines.push("Intervall: " +
-      (ver.interval ?? "--"));
+
+    lines.push(
+      "Letzte Runde: " +
+      (ver.lastLap ?? "--")
+    );
+
+    lines.push(
+      "Beste Runde: " +
+      (ver.bestLap ?? "--")
+    );
+
+    lines.push(
+      "Reifen: " +
+      (ver.compound ?? "--")
+    );
+
+    lines.push(
+      "Reifenalter: " +
+      (ver.tyreAge ?? "--") +
+      " Runden"
+    );
+
+    lines.push(
+      "Abstand: " +
+      (ver.gap ?? "--")
+    );
+
+    lines.push(
+      "Intervall: " +
+      (ver.interval ?? "--")
+    );
 
     lines.push("");
     lines.push("TOP 3");
@@ -460,55 +645,72 @@ async function updateF1() {
     for (const driver of data.top3 || []) {
 
       lines.push(
-        "P" + driver.position + " " +
-        driver.driver + " | " +
-        (driver.bestLap ?? "--")
-      );
 
+        "P" + driver.position +
+        " " + driver.driver +
+        " | " +
+        (driver.bestLap ?? "--")
+
+      );
     }
 
     if (data.fastestLap) {
 
       lines.push("");
       lines.push("SCHNELLSTE RUNDE");
-      lines.push(
-        data.fastestLap.driver + " " +
-        (data.fastestLap.bestLap ?? "--")
-      );
 
+      lines.push(
+
+        data.fastestLap.driver +
+        " " +
+        (data.fastestLap.bestLap ?? "--")
+
+      );
     }
 
     lines.push("");
+
     lines.push(
+
       "Runde: " +
       (data.currentLap ?? "--") +
       " / " +
       (data.totalLaps ?? "--")
+
     );
 
     lines.push(
+
       "Strecke: " +
       (data.trackStatus?.Message ?? "--")
+
     );
 
     lines.push(
+
       "Empfangene Updates: " +
       (data.liveUpdates ?? 0)
+
     );
 
     if (data.dataTimestamp) {
 
-      const date = new Date(data.dataTimestamp);
+      const date =
+        new Date(data.dataTimestamp);
 
       if (!Number.isNaN(date.getTime())) {
 
         lines.push(
-          "Datenstand: " +
-          date.toLocaleString("de-DE", {
-            timeZone: "Europe/Luxembourg"
-          })
-        );
 
+          "Datenstand: " +
+
+          date.toLocaleString("de-DE", {
+
+            timeZone: "Europe/Luxembourg"
+
+          })
+
+        );
       }
     }
 
@@ -516,29 +718,36 @@ async function updateF1() {
       .textContent = lines.join("\n");
 
     f1status.textContent = active
+
       ? "Session läuft | Daten empfangen"
+
       : "Letzter Session-Datenstand | " +
         (sessionStatus || "Status unbekannt");
 
     if (
+
       requestGeneration === generation &&
-      characteristic &&
-      device?.gatt?.connected &&
+      connected() &&
       validPosition
+
     ) {
+
       await drawText(text);
+
     }
 
   } catch (e) {
 
     f1status.textContent =
+
       "Datenabruf fehlgeschlagen – " +
-      "letzte Anzeige möglicherweise veraltet: " +
+      "Anzeige möglicherweise veraltet: " +
       (e?.message || String(e));
 
   } finally {
 
     clearTimeout(timeout);
+
     fetching = false;
 
   }
@@ -553,9 +762,12 @@ async function liveLoop(id) {
   if (running && id === generation) {
 
     timer = setTimeout(
-      () => liveLoop(id), 5000
-    );
 
+      () => liveLoop(id),
+
+      5000
+
+    );
   }
 }
 
@@ -564,20 +776,24 @@ function startLive() {
   if (running) return;
 
   running = true;
+
   generation++;
 
   f1status.textContent =
     "Automatik gestartet";
 
   liveLoop(generation);
+
 }
 
 function stopLive() {
 
   running = false;
+
   generation++;
 
   clearTimeout(timer);
+
   timer = null;
 
   f1status.textContent =
