@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Race Display V3</title>
+<title>Race Display V4</title>
 <style>
 body {
   background: #10131c;
@@ -25,16 +25,32 @@ button {
   width: 90%;
 }
 input { width: 85%; }
-#status {
+#status, #f1status {
   color: #8fcaff;
   overflow-wrap: anywhere;
 }
+#position {
+  font-size: 48px;
+  font-weight: bold;
+  color: #ff3344;
+}
+#raceinfo {
+  background: #1b2235;
+  border-radius: 12px;
+  padding: 15px;
+  margin: 15px 0;
+  line-height: 1.8;
+  white-space: pre-line;
+}
+.start { background: #207043; }
+.stop { background: #a52e36; }
 </style>
 </head>
 <body>
 
 <h1>RACE DISPLAY</h1>
-<p>64 × 16 LED Panel | V3</p>
+<p>64 × 16 LED Panel | V4</p>
+
 <p id="status">Nicht verbunden</p>
 
 <button onclick="connectPanel()">
@@ -42,6 +58,7 @@ Bluetooth verbinden
 </button>
 
 <h3>Helligkeit</h3>
+
 <input id="brightness" type="range"
  min="10" max="100" value="50">
 
@@ -50,13 +67,45 @@ Helligkeit einstellen
 </button>
 
 <h3>Testanzeige</h3>
+
 <button onclick="testText()">
 P1 VER anzeigen
 </button>
 
+<h3>FORMULA 1</h3>
+
+<p id="f1status">Datenabruf inaktiv</p>
+
+<div id="position">P-- VER</div>
+
+<div id="raceinfo">
+Noch keine Renndaten geladen
+</div>
+
+<button onclick="updateF1()">
+F1-Daten abrufen
+</button>
+
+<button class="start" onclick="startLive()">
+Automatik starten
+</button>
+
+<button class="stop" onclick="stopLive()">
+Automatik stoppen
+</button>
+
 <script>
+
 let device, characteristic;
 let busy = false;
+let fetching = false;
+let running = false;
+let timer = null;
+let generation = 0;
+let previousPixels = null;
+
+const API =
+  "https://f1-live-data.20op4letzebuerg.workers.dev/";
 
 const SERVICE =
   "000000fa-0000-1000-8000-00805f9b34fb";
@@ -67,6 +116,9 @@ const WRITE =
 const statusEl =
   document.getElementById("status");
 
+const f1status =
+  document.getElementById("f1status");
+
 async function connectPanel() {
   if (busy) return;
   busy = true;
@@ -74,7 +126,9 @@ async function connectPanel() {
 
   try {
     if (!navigator.bluetooth) {
-      throw new Error("Web Bluetooth nicht verfügbar");
+      throw new Error(
+        "Web Bluetooth nicht verfügbar"
+      );
     }
 
     statusEl.textContent = "Suche läuft ...";
@@ -91,17 +145,23 @@ async function connectPanel() {
     }
 
     step = "GATT-Verbindung";
-    statusEl.textContent = "Verbinde mit " + device.name;
+
+    statusEl.textContent =
+      "Verbinde mit " + device.name;
 
     const server = await device.gatt.connect();
 
     step = "Service 00FA";
+
     const service =
       await server.getPrimaryService(SERVICE);
 
     step = "Characteristic FA02";
+
     characteristic =
       await service.getCharacteristic(WRITE);
+
+    previousPixels = null;
 
     statusEl.textContent =
       "Verbunden: " + device.name;
@@ -109,7 +169,10 @@ async function connectPanel() {
     device.addEventListener(
       "gattserverdisconnected", () => {
         characteristic = null;
-        statusEl.textContent = "Verbindung getrennt";
+        previousPixels = null;
+        stopLive();
+        statusEl.textContent =
+          "Verbindung getrennt";
       }
     );
 
@@ -124,7 +187,8 @@ async function connectPanel() {
 }
 
 async function send(bytes) {
-  if (!characteristic || !device.gatt.connected) {
+
+  if (!characteristic || !device?.gatt?.connected) {
     throw new Error("Bitte zuerst verbinden");
   }
 
@@ -135,11 +199,13 @@ async function send(bytes) {
     characteristic.writeValueWithResponse
   ) {
     await characteristic.writeValueWithResponse(data);
+
   } else if (
     characteristic.properties.writeWithoutResponse &&
     characteristic.writeValueWithoutResponse
   ) {
     await characteristic.writeValueWithoutResponse(data);
+
   } else {
     await characteristic.writeValue(data);
   }
@@ -148,10 +214,12 @@ async function send(bytes) {
 }
 
 async function setBrightness() {
+
   if (busy) return;
   busy = true;
 
   try {
+
     const value = Number(
       document.getElementById("brightness").value
     );
@@ -162,60 +230,360 @@ async function setBrightness() {
       "Helligkeitsbefehl: " + value + "%";
 
   } catch (e) {
+
     statusEl.textContent =
       "Helligkeitsfehler: " +
       (e?.message || String(e));
+
   } finally {
     busy = false;
   }
 }
 
 const font = {
+
   P:["111","101","111","100","100"],
-  "1":["010","110","010","010","111"],
   V:["101","101","101","101","010"],
   E:["111","100","110","100","111"],
   R:["110","101","110","101","101"],
+
+  "0":["111","101","101","101","111"],
+  "1":["010","110","010","010","111"],
+  "2":["111","001","111","100","111"],
+  "3":["111","001","111","001","111"],
+  "4":["101","101","111","001","001"],
+  "5":["111","100","111","001","111"],
+  "6":["111","100","111","101","111"],
+  "7":["111","001","010","010","010"],
+  "8":["111","101","111","101","111"],
+  "9":["111","101","111","001","111"],
+
+  "-":["000","000","111","000","000"],
   " ":["000","000","000","000","000"]
+
 };
 
-async function testText() {
-  if (busy) return;
+function makePixels(text) {
+
+  const pixels = new Set();
+  let x = 8;
+
+  for (const letter of text) {
+
+    const rows = font[letter] || font[" "];
+
+    for (let y = 0; y < 5; y++) {
+      for (let i = 0; i < 3; i++) {
+
+        if (rows[y][i] === "1") {
+          pixels.add((x+i) + "," + (y+8));
+        }
+
+      }
+    }
+
+    x += 4;
+  }
+
+  return pixels;
+}
+
+async function drawText(text) {
+
+  if (busy) return false;
   busy = true;
 
   try {
-    let x = 8;
+
+    const nextPixels = makePixels(text);
 
     statusEl.textContent =
-      "Text wird übertragen ...";
+      "Anzeige wird übertragen ...";
 
-    for (const letter of "P1 VER") {
-      const rows = font[letter];
+    if (previousPixels === null) {
 
-      for (let y = 0; y < 5; y++) {
-        for (let i = 0; i < 3; i++) {
-          if (rows[y][i] === "1") {
+      for (let y = 8; y < 13; y++) {
+        for (let x = 8; x < 36; x++) {
+
+          if (!nextPixels.has(x + "," + y)) {
             await send([
-              10,0,5,1,0,0,255,255,x+i,y+8
+              10,0,5,1,0,0,0,0,x,y
             ]);
           }
+
         }
       }
 
-      x += 4;
+    } else {
+
+      for (const pixel of previousPixels) {
+
+        if (!nextPixels.has(pixel)) {
+
+          const [x,y] =
+            pixel.split(",").map(Number);
+
+          await send([
+            10,0,5,1,0,0,0,0,x,y
+          ]);
+
+        }
+      }
     }
 
+    for (const pixel of nextPixels) {
+
+      if (!previousPixels ||
+          !previousPixels.has(pixel)) {
+
+        const [x,y] =
+          pixel.split(",").map(Number);
+
+        await send([
+          10,0,5,1,0,0,255,255,x,y
+        ]);
+
+      }
+    }
+
+    previousPixels = nextPixels;
+
     statusEl.textContent =
-      "Testschriftzug übertragen";
+      "LED-Anzeige: " + text;
+
+    return true;
 
   } catch (e) {
+
+    previousPixels = null;
+
     statusEl.textContent =
       "Textfehler: " +
       (e?.message || String(e));
+
+    return false;
+
   } finally {
     busy = false;
   }
 }
+
+async function testText() {
+  await drawText("P1 VER");
+}
+
+async function updateF1() {
+
+  if (fetching) return;
+  fetching = true;
+
+  const requestGeneration = generation;
+  const controller = new AbortController();
+
+  const timeout = setTimeout(
+    () => controller.abort(), 45000
+  );
+
+  try {
+
+    f1status.textContent =
+      "Formel-1-Daten werden geladen ...";
+
+    const response = await fetch(API, {
+      cache: "no-store",
+      signal: controller.signal
+    });
+
+    if (!response.ok) {
+      throw new Error("HTTP " + response.status);
+    }
+
+    const data = await response.json();
+
+    if (data.status !== "OK") {
+      throw new Error(
+        data.error || "Datenserver meldet Fehler"
+      );
+    }
+
+    if (requestGeneration !== generation) return;
+
+    const ver = data.verstappen;
+
+    if (!ver) {
+      throw new Error("Keine Verstappen-Daten");
+    }
+
+    const position = Number(ver.position);
+
+    const validPosition =
+      Number.isInteger(position) &&
+      position >= 1 && position <= 99;
+
+    const text = validPosition
+      ? "P" + position + " VER"
+      : "P-- VER";
+
+    document.getElementById("position")
+      .textContent = text;
+
+    const sessionStatus =
+      String(data.sessionStatus || "");
+
+    const active =
+      sessionStatus.toLowerCase() === "started";
+
+    const lines = [];
+
+    lines.push(data.event || "Formula 1");
+    lines.push(data.session || "");
+    lines.push("Session: " + sessionStatus);
+    lines.push("");
+    lines.push("MAX VERSTAPPEN");
+    lines.push("Letzte Runde: " +
+      (ver.lastLap ?? "--"));
+    lines.push("Beste Runde: " +
+      (ver.bestLap ?? "--"));
+    lines.push("Reifen: " +
+      (ver.compound ?? "--"));
+    lines.push("Reifenalter: " +
+      (ver.tyreAge ?? "--") + " Runden");
+    lines.push("Abstand: " +
+      (ver.gap ?? "--"));
+    lines.push("Intervall: " +
+      (ver.interval ?? "--"));
+
+    lines.push("");
+    lines.push("TOP 3");
+
+    for (const driver of data.top3 || []) {
+
+      lines.push(
+        "P" + driver.position + " " +
+        driver.driver + " | " +
+        (driver.bestLap ?? "--")
+      );
+
+    }
+
+    if (data.fastestLap) {
+
+      lines.push("");
+      lines.push("SCHNELLSTE RUNDE");
+      lines.push(
+        data.fastestLap.driver + " " +
+        (data.fastestLap.bestLap ?? "--")
+      );
+
+    }
+
+    lines.push("");
+    lines.push(
+      "Runde: " +
+      (data.currentLap ?? "--") +
+      " / " +
+      (data.totalLaps ?? "--")
+    );
+
+    lines.push(
+      "Strecke: " +
+      (data.trackStatus?.Message ?? "--")
+    );
+
+    lines.push(
+      "Empfangene Updates: " +
+      (data.liveUpdates ?? 0)
+    );
+
+    if (data.dataTimestamp) {
+
+      const date = new Date(data.dataTimestamp);
+
+      if (!Number.isNaN(date.getTime())) {
+
+        lines.push(
+          "Datenstand: " +
+          date.toLocaleString("de-DE", {
+            timeZone: "Europe/Luxembourg"
+          })
+        );
+
+      }
+    }
+
+    document.getElementById("raceinfo")
+      .textContent = lines.join("\n");
+
+    f1status.textContent = active
+      ? "Session läuft | Daten empfangen"
+      : "Letzter Session-Datenstand | " +
+        (sessionStatus || "Status unbekannt");
+
+    if (
+      requestGeneration === generation &&
+      characteristic &&
+      device?.gatt?.connected &&
+      validPosition
+    ) {
+      await drawText(text);
+    }
+
+  } catch (e) {
+
+    f1status.textContent =
+      "Datenabruf fehlgeschlagen – " +
+      "letzte Anzeige möglicherweise veraltet: " +
+      (e?.message || String(e));
+
+  } finally {
+
+    clearTimeout(timeout);
+    fetching = false;
+
+  }
+}
+
+async function liveLoop(id) {
+
+  if (!running || id !== generation) return;
+
+  await updateF1();
+
+  if (running && id === generation) {
+
+    timer = setTimeout(
+      () => liveLoop(id), 5000
+    );
+
+  }
+}
+
+function startLive() {
+
+  if (running) return;
+
+  running = true;
+  generation++;
+
+  f1status.textContent =
+    "Automatik gestartet";
+
+  liveLoop(generation);
+}
+
+function stopLive() {
+
+  running = false;
+  generation++;
+
+  clearTimeout(timer);
+  timer = null;
+
+  f1status.textContent =
+    "Automatik gestoppt";
+
+}
+
 </script>
 </body>
 </html>
