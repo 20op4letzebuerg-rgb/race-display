@@ -4,7 +4,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Race Display V4.2</title>
+<title>Race Display V4.3</title>
+
 <style>
 body {
   background: #10131c;
@@ -13,7 +14,9 @@ body {
   text-align: center;
   padding: 20px;
 }
+
 h1 { color: #ff3344; }
+
 button {
   background: #253c80;
   color: white;
@@ -24,21 +27,26 @@ button {
   font-size: 17px;
   width: 90%;
 }
+
 input { width: 85%; }
+
 #status, #f1status, #diagnostics {
   color: #8fcaff;
   overflow-wrap: anywhere;
 }
+
 #connectioninfo {
   color: #ffbf70;
   line-height: 1.6;
   white-space: pre-line;
 }
+
 #position {
   font-size: 48px;
   font-weight: bold;
   color: #ff3344;
 }
+
 #raceinfo {
   background: #1b2235;
   border-radius: 12px;
@@ -47,15 +55,17 @@ input { width: 85%; }
   line-height: 1.8;
   white-space: pre-line;
 }
+
 .start { background: #207043; }
 .stop { background: #a52e36; }
+
 </style>
 </head>
 
 <body>
 
 <h1>RACE DISPLAY</h1>
-<p>64 × 16 LED Panel | V4.2</p>
+<p>64 × 16 LED Panel | V4.3</p>
 
 <p id="status">Nicht verbunden</p>
 <p id="diagnostics">Bluetooth-Befehle: 0</p>
@@ -72,7 +82,7 @@ Bluetooth trennen
 <h3>Helligkeit</h3>
 
 <input id="brightness" type="range"
- min="10" max="100" value="50">
+min="10" max="100" value="50">
 
 <button onclick="setBrightness()">
 Helligkeit einstellen
@@ -82,6 +92,10 @@ Helligkeit einstellen
 
 <button onclick="testText()">
 P1 VER anzeigen
+</button>
+
+<button onclick="refreshDisplay()">
+LED-Anzeige neu übertragen
 </button>
 
 <h3>FORMULA 1</h3>
@@ -118,8 +132,8 @@ let running = false;
 let autoReconnect = false;
 
 let timer = null;
-let keepAliveTimer = null;
 let reconnectTimer = null;
+let keepAliveTimer = null;
 
 let generation = 0;
 let connectionGeneration = 0;
@@ -163,10 +177,12 @@ const connectioninfo =
   document.getElementById("connectioninfo");
 
 function connected() {
+
   return !!(
     characteristic &&
     device?.gatt?.connected
   );
+
 }
 
 function updateDiagnostics(extra = "") {
@@ -190,8 +206,7 @@ function updateDiagnostics(extra = "") {
 
 async function connectPanel() {
 
-  if (connecting || busy) return;
-  if (connected()) return;
+  if (connecting || busy || connected()) return;
 
   connecting = true;
   autoReconnect = true;
@@ -204,9 +219,11 @@ async function connectPanel() {
   try {
 
     if (!navigator.bluetooth) {
+
       throw new Error(
         "Web Bluetooth nicht verfügbar"
       );
+
     }
 
     statusEl.textContent =
@@ -227,6 +244,7 @@ async function connectPanel() {
       throw new Error(
         "Falsches Panel ausgewählt"
       );
+
     }
 
     if (device) {
@@ -245,17 +263,25 @@ async function connectPanel() {
       handleDisconnect
     );
 
+    previousPixels = null;
+    previousText = null;
+
     await establishConnection(id);
 
   } catch (e) {
 
     if (id === connectionGeneration) {
 
+      autoReconnect = false;
+      characteristic = null;
+
+      if (device?.gatt?.connected) {
+        device.gatt.disconnect();
+      }
+
       statusEl.textContent =
         "Verbindungsfehler: " +
         (e?.message || String(e));
-
-      autoReconnect = false;
 
     }
 
@@ -264,6 +290,7 @@ async function connectPanel() {
     connecting = false;
 
   }
+
 }
 
 async function establishConnection(id) {
@@ -271,7 +298,11 @@ async function establishConnection(id) {
   const target = device;
 
   if (!target) {
-    throw new Error("Kein Panel ausgewählt");
+
+    throw new Error(
+      "Kein Panel ausgewählt"
+    );
+
   }
 
   statusEl.textContent =
@@ -283,7 +314,10 @@ async function establishConnection(id) {
   if (id !== connectionGeneration) {
 
     target.gatt.disconnect();
-    throw new Error("Verbindung abgebrochen");
+
+    throw new Error(
+      "Verbindung abgebrochen"
+    );
 
   }
 
@@ -306,8 +340,9 @@ async function establishConnection(id) {
 
   characteristic = writer;
 
-  previousPixels = null;
-  previousText = null;
+  // V4.3:
+  // Pixelzustand nicht zurücksetzen.
+
   lastActivity = Date.now();
 
   statusEl.textContent =
@@ -325,12 +360,12 @@ function handleDisconnect(event) {
 
   characteristic = null;
 
-  previousPixels = null;
-  previousText = null;
-
   connectionGeneration++;
 
   stopKeepAlive();
+
+  // V4.3:
+  // Letzte erfolgreiche Anzeige behalten.
 
   if (!autoReconnect) return;
 
@@ -344,7 +379,7 @@ function handleDisconnect(event) {
 
   statusEl.textContent =
     "Bluetooth getrennt – " +
-    "automatische Wiederverbindung ...";
+    "Wiederverbindung in 5 Sekunden";
 
   updateDiagnostics();
 
@@ -406,38 +441,32 @@ async function reconnectPanel() {
     statusEl.textContent =
       "Bluetooth wieder verbunden";
 
-    busy = true;
-
-    try {
-
-      await send([
-        5,0,4,128,brightnessValue
-      ]);
-
-    } finally {
-
-      busy = false;
-
-    }
+    // V4.3:
+    // Keine erneute Helligkeitsübertragung.
+    // Keine vollständige Pixelübertragung,
+    // solange die Anzeige unverändert ist.
 
     if (
       desiredText &&
-      connected() &&
-      id === connectionGeneration
+      (
+        previousPixels === null ||
+        desiredText !== previousText
+      )
     ) {
 
       await drawText(desiredText);
+
+    } else if (previousText) {
+
+      statusEl.textContent =
+        "Wieder verbunden | Anzeige beibehalten: " +
+        previousText;
 
     }
 
   } catch (e) {
 
     if (autoReconnect) {
-
-      statusEl.textContent =
-        "Wiederverbindung fehlgeschlagen: " +
-        (e?.message || String(e)) +
-        " | Neuer Versuch in 5 Sekunden";
 
       characteristic = null;
 
@@ -448,6 +477,10 @@ async function reconnectPanel() {
         device.gatt.disconnect();
 
       }
+
+      statusEl.textContent =
+        "Wiederverbindung fehlgeschlagen: " +
+        (e?.message || String(e));
 
     }
 
@@ -462,6 +495,7 @@ async function reconnectPanel() {
     }
 
   }
+
 }
 
 function disconnectPanel() {
@@ -483,6 +517,7 @@ function disconnectPanel() {
   }
 
   characteristic = null;
+
   previousPixels = null;
   previousText = null;
 
@@ -612,6 +647,7 @@ function startKeepAlive() {
 function stopKeepAlive() {
 
   clearInterval(keepAliveTimer);
+
   keepAliveTimer = null;
 
 }
@@ -628,7 +664,9 @@ async function setBrightness() {
       document.getElementById("brightness").value
     );
 
-    await send([5,0,4,128,value]);
+    await send([
+      5,0,4,128,value
+    ]);
 
     brightnessValue = value;
 
@@ -647,6 +685,7 @@ async function setBrightness() {
     busy = false;
 
   }
+
 }
 
 const font = {
@@ -694,7 +733,9 @@ function makePixels(text) {
           );
 
         }
+
       }
+
     }
 
     x += 4;
@@ -730,7 +771,29 @@ async function drawText(text) {
     const nextPixels = makePixels(text);
 
     statusEl.textContent =
-      "LED-Anzeige wird übertragen ...";
+      "LED-Anzeige wird aktualisiert ...";
+
+    // Neue Pixel zuerst einschalten.
+
+    for (const pixel of nextPixels) {
+
+      if (
+        previousPixels === null ||
+        !previousPixels.has(pixel)
+      ) {
+
+        const [x,y] =
+          pixel.split(",").map(Number);
+
+        await send([
+          10,0,5,1,0,0,255,255,x,y
+        ]);
+
+      }
+
+    }
+
+    // Anschließend nicht benötigte Pixel löschen.
 
     if (previousPixels === null) {
 
@@ -745,7 +808,9 @@ async function drawText(text) {
             ]);
 
           }
+
         }
+
       }
 
     } else {
@@ -762,24 +827,9 @@ async function drawText(text) {
           ]);
 
         }
-      }
-    }
-
-    for (const pixel of nextPixels) {
-
-      if (
-        !previousPixels ||
-        !previousPixels.has(pixel)
-      ) {
-
-        const [x,y] =
-          pixel.split(",").map(Number);
-
-        await send([
-          10,0,5,1,0,0,255,255,x,y
-        ]);
 
       }
+
     }
 
     previousPixels = nextPixels;
@@ -791,6 +841,9 @@ async function drawText(text) {
     return true;
 
   } catch (e) {
+
+    // Bei einer unvollständigen Übertragung
+    // ist der tatsächliche Pixelzustand unbekannt.
 
     previousPixels = null;
     previousText = null;
@@ -812,11 +865,32 @@ async function drawText(text) {
     busy = false;
 
   }
+
 }
 
 async function testText() {
 
+  if (connecting) return;
+
   await drawText("P1 VER");
+
+}
+
+async function refreshDisplay() {
+
+  if (
+    busy ||
+    connecting ||
+    !connected()
+  ) return;
+
+  const text =
+    desiredText || previousText || "P1 VER";
+
+  previousPixels = null;
+  previousText = null;
+
+  await drawText(text);
 
 }
 
@@ -946,12 +1020,10 @@ async function updateF1() {
     for (const driver of data.top3 || []) {
 
       lines.push(
-
         "P" + driver.position +
         " " + driver.driver +
         " | " +
         (driver.bestLap ?? "--")
-
       );
 
     }
@@ -962,11 +1034,9 @@ async function updateF1() {
       lines.push("SCHNELLSTE RUNDE");
 
       lines.push(
-
         data.fastestLap.driver +
         " " +
         (data.fastestLap.bestLap ?? "--")
-
       );
 
     }
@@ -974,26 +1044,20 @@ async function updateF1() {
     lines.push("");
 
     lines.push(
-
       "Runde: " +
       (data.currentLap ?? "--") +
       " / " +
       (data.totalLaps ?? "--")
-
     );
 
     lines.push(
-
       "Strecke: " +
       (data.trackStatus?.Message ?? "--")
-
     );
 
     lines.push(
-
       "Empfangene Updates: " +
       (data.liveUpdates ?? 0)
-
     );
 
     if (data.dataTimestamp) {
@@ -1004,15 +1068,10 @@ async function updateF1() {
       if (!Number.isNaN(date.getTime())) {
 
         lines.push(
-
           "Datenstand: " +
-
           date.toLocaleString("de-DE", {
-
             timeZone: "Europe/Luxembourg"
-
           })
-
         );
 
       }
@@ -1052,7 +1111,6 @@ async function updateF1() {
     ) {
 
       f1status.textContent =
-
         "Datenabruf fehlgeschlagen – " +
         "Anzeige möglicherweise veraltet: " +
         (e?.message || String(e));
@@ -1066,6 +1124,7 @@ async function updateF1() {
     fetching = false;
 
   }
+
 }
 
 async function liveLoop(id) {
@@ -1077,11 +1136,8 @@ async function liveLoop(id) {
   if (running && id === generation) {
 
     timer = setTimeout(
-
       () => liveLoop(id),
-
       5000
-
     );
 
   }
@@ -1110,12 +1166,35 @@ function stopLive() {
   generation++;
 
   clearTimeout(timer);
+
   timer = null;
 
   f1status.textContent =
     "Automatik gestoppt";
 
 }
+
+// Ausstehende Anzeige nachholen,
+// falls Bluetooth vorübergehend beschäftigt war.
+
+setInterval(() => {
+
+  if (
+    connected() &&
+    !connecting &&
+    !busy &&
+    desiredText &&
+    (
+      previousPixels === null ||
+      desiredText !== previousText
+    )
+  ) {
+
+    drawText(desiredText);
+
+  }
+
+}, 1000);
 
 </script>
 </body>
